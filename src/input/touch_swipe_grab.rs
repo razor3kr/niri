@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use smithay::backend::input::InputTime;
 use smithay::input::touch::{
     DownEvent, GrabStartData as TouchGrabStartData, MotionEvent, OrientationEvent, ShapeEvent,
     TouchGrab, TouchInnerHandle, UpEvent,
@@ -10,6 +11,7 @@ use smithay::utils::{Logical, Point};
 
 use crate::input::touch_swipe_tracker::{GestureEvent, SwipeDirection, TouchSwipeGestureTracker};
 use crate::niri::State;
+use niri_config::Action;
 
 /// Gesture state for a 3-finger touchscreen swipe outside the overview.
 ///
@@ -23,6 +25,9 @@ enum GestureState {
     ViewOffset,
     /// Vertical swipe — drives `workspace_switch_gesture_*`.
     WorkspaceSwitch,
+    /// Discrete gesture (4+-finger vertical swipe): swallow events and run the pending
+    /// action when the gesture completes.
+    Discrete,
 }
 
 pub struct TouchSwipeGrab {
@@ -30,6 +35,8 @@ pub struct TouchSwipeGrab {
     output: Output,
     tracker: TouchSwipeGestureTracker,
     gesture: GestureState,
+    /// Action to run when a discrete gesture completes.
+    pending_action: Option<Action>,
 }
 
 impl TouchSwipeGrab {
@@ -52,6 +59,24 @@ impl TouchSwipeGrab {
             output,
             tracker,
             gesture,
+            pending_action: None,
+        }
+    }
+
+    /// A discrete swipe gesture: no animated layout gesture, just swallow the touch
+    /// events and run `action` when the gesture ends.
+    pub fn new_discrete(
+        start_data: TouchGrabStartData<State>,
+        output: Output,
+        tracker: TouchSwipeGestureTracker,
+        action: Action,
+    ) -> Self {
+        Self {
+            start_data,
+            output,
+            tracker,
+            gesture: GestureState::Discrete,
+            pending_action: Some(action),
         }
     }
 
@@ -60,25 +85,32 @@ impl TouchSwipeGrab {
             return false;
         };
 
-        let layout = &mut data.niri.layout;
-
         match event {
             GestureEvent::Begin {
                 direction,
                 delta_x,
                 delta_y,
                 timestamp,
+                ..
             } => {
                 match direction {
                     SwipeDirection::Horizontal => {
-                        layout.view_offset_gesture_begin(&self.output, None, false);
+                        data.niri
+                            .layout
+                            .view_offset_gesture_begin(&self.output, None, false);
                         self.gesture = GestureState::ViewOffset;
-                        layout.view_offset_gesture_update(-delta_x, timestamp, false);
+                        data.niri
+                            .layout
+                            .view_offset_gesture_update(-delta_x, timestamp, false);
                     }
                     SwipeDirection::Vertical => {
-                        layout.workspace_switch_gesture_begin(&self.output, false);
+                        data.niri
+                            .layout
+                            .workspace_switch_gesture_begin(&self.output, false);
                         self.gesture = GestureState::WorkspaceSwitch;
-                        layout.workspace_switch_gesture_update(-delta_y, timestamp, false);
+                        data.niri
+                            .layout
+                            .workspace_switch_gesture_update(-delta_y, timestamp, false);
                     }
                 }
                 data.niri.queue_redraw_all();
@@ -89,14 +121,16 @@ impl TouchSwipeGrab {
                 timestamp,
             } => {
                 let ongoing = match self.gesture {
-                    GestureState::Recognizing => return false,
-                    GestureState::ViewOffset => layout
+                    GestureState::Recognizing | GestureState::Discrete => return false,
+                    GestureState::ViewOffset => data
+                        .niri
+                        .layout
                         .view_offset_gesture_update(-delta_x, timestamp, false)
                         .is_some(),
-                    // Direct manipulation on a touchscreen: the content follows the finger
-                    // (delta as-is, not negated like the touchpad path).
-                    GestureState::WorkspaceSwitch => layout
-                        .workspace_switch_gesture_update(delta_y, timestamp, false)
+                    GestureState::WorkspaceSwitch => data
+                        .niri
+                        .layout
+                        .workspace_switch_gesture_update(-delta_y, timestamp, false)
                         .is_some(),
                 };
 
@@ -110,11 +144,16 @@ impl TouchSwipeGrab {
             GestureEvent::End { .. } => {
                 match self.gesture {
                     GestureState::Recognizing => {}
+                    GestureState::Discrete => {
+                        if let Some(action) = self.pending_action.take() {
+                            data.do_action(action, false, InputTime::now());
+                        }
+                    }
                     GestureState::ViewOffset => {
-                        layout.view_offset_gesture_end(Some(false));
+                        data.niri.layout.view_offset_gesture_end(Some(false));
                     }
                     GestureState::WorkspaceSwitch => {
-                        layout.workspace_switch_gesture_end(Some(false));
+                        data.niri.layout.workspace_switch_gesture_end(Some(false));
                     }
                 }
                 data.niri.queue_redraw_all();
@@ -125,12 +164,12 @@ impl TouchSwipeGrab {
             }
             GestureEvent::Cancel => {
                 match self.gesture {
-                    GestureState::Recognizing => {}
+                    GestureState::Recognizing | GestureState::Discrete => {}
                     GestureState::ViewOffset => {
-                        layout.view_offset_gesture_end(None);
+                        data.niri.layout.view_offset_gesture_end(None);
                     }
                     GestureState::WorkspaceSwitch => {
-                        layout.workspace_switch_gesture_end(None);
+                        data.niri.layout.workspace_switch_gesture_end(None);
                     }
                 }
                 data.niri.queue_redraw_all();
@@ -142,14 +181,13 @@ impl TouchSwipeGrab {
     }
 
     fn on_ungrab(&mut self, data: &mut State) {
-        let layout = &mut data.niri.layout;
         match self.gesture {
-            GestureState::Recognizing => {}
+            GestureState::Recognizing | GestureState::Discrete => {}
             GestureState::ViewOffset => {
-                layout.view_offset_gesture_end(Some(false));
+                data.niri.layout.view_offset_gesture_end(Some(false));
             }
             GestureState::WorkspaceSwitch => {
-                layout.workspace_switch_gesture_end(Some(false));
+                data.niri.layout.workspace_switch_gesture_end(Some(false));
             }
         }
         data.niri.queue_redraw_all();
