@@ -17,8 +17,12 @@ use smithay::utils::{Logical, Point, Rectangle};
 use crate::niri::State;
 
 /// How close to a screen edge (logical pixels) a touch must start to count as an edge swipe.
-/// Corner zones are the `EDGE_ZONE_PX`-sided squares where two adjacent edge strips overlap.
 const EDGE_ZONE_PX: f64 = 48.0;
+
+/// How far along an edge strip (logical pixels, from the adjacent edge) a corner zone reaches.
+/// A fingertip-sized `EDGE_ZONE_PX` square is too small to hit reliably; a corner swipe landing
+/// just outside it would otherwise fire the edge.
+const CORNER_ZONE_PX: f64 = 150.0;
 
 /// Inward movement (logical pixels) required to trigger an edge swipe.
 const TRIGGER_PX: f64 = 40.0;
@@ -30,7 +34,7 @@ const TRIGGER_PX: f64 = 40.0;
 const CORNER_TRIGGER_PX: f64 = TRIGGER_PX / 2.0;
 
 /// The zone a single-finger swipe started in, relative to the output the touch landed on.
-/// Corners win when the start is within `EDGE_ZONE_PX` of two adjacent edges.
+/// Corners win when the start is in an edge strip within `CORNER_ZONE_PX` of the adjacent edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwipeZone {
     Bottom,
@@ -47,23 +51,42 @@ impl SwipeZone {
     /// Classify a start position against an output's global-logical geometry. Returns `None`
     /// when the position is not in any edge zone. Corner zones take priority over edges;
     /// within ties the order is deterministic (top row before bottom, left before right) —
-    /// only relevant for outputs smaller than `2 * EDGE_ZONE_PX`.
+    /// only relevant for outputs smaller than `2 * CORNER_ZONE_PX`.
     pub fn classify(pos: Point<f64, Logical>, geom: Rectangle<f64, Logical>) -> Option<Self> {
-        let near_left = pos.x - geom.loc.x <= EDGE_ZONE_PX;
-        let near_right = geom.loc.x + geom.size.w - pos.x <= EDGE_ZONE_PX;
-        let near_top = pos.y - geom.loc.y <= EDGE_ZONE_PX;
-        let near_bottom = geom.loc.y + geom.size.h - pos.y <= EDGE_ZONE_PX;
+        Self::classify_with_corner(pos, geom, CORNER_ZONE_PX)
+    }
 
-        match (near_top, near_bottom, near_left, near_right) {
-            (true, _, true, _) => Some(Self::TopLeft),
-            (true, _, _, true) => Some(Self::TopRight),
-            (_, true, true, _) => Some(Self::BottomLeft),
-            (_, true, _, true) => Some(Self::BottomRight),
-            (_, true, _, _) => Some(Self::Bottom),
-            (true, _, _, _) => Some(Self::Top),
-            (_, _, true, _) => Some(Self::Left),
-            (_, _, _, true) => Some(Self::Right),
-            (false, false, false, false) => None,
+    fn classify_with_corner(
+        pos: Point<f64, Logical>,
+        geom: Rectangle<f64, Logical>,
+        corner_px: f64,
+    ) -> Option<Self> {
+        let left = pos.x - geom.loc.x;
+        let right = geom.loc.x + geom.size.w - pos.x;
+        let top = pos.y - geom.loc.y;
+        let bottom = geom.loc.y + geom.size.h - pos.y;
+        let corner = |a: f64, b: f64| {
+            (a <= EDGE_ZONE_PX && b <= corner_px) || (b <= EDGE_ZONE_PX && a <= corner_px)
+        };
+
+        if corner(top, left) {
+            Some(Self::TopLeft)
+        } else if corner(top, right) {
+            Some(Self::TopRight)
+        } else if corner(bottom, left) {
+            Some(Self::BottomLeft)
+        } else if corner(bottom, right) {
+            Some(Self::BottomRight)
+        } else if bottom <= EDGE_ZONE_PX {
+            Some(Self::Bottom)
+        } else if top <= EDGE_ZONE_PX {
+            Some(Self::Top)
+        } else if left <= EDGE_ZONE_PX {
+            Some(Self::Left)
+        } else if right <= EDGE_ZONE_PX {
+            Some(Self::Right)
+        } else {
+            None
         }
     }
 
@@ -100,6 +123,9 @@ struct Tracked {
     /// Zone classified at touch-down from the start position and output geometry; fixed for
     /// the stroke.
     zone: SwipeZone,
+    /// The edge strip the finger started in, when it started in a corner zone outside the
+    /// `EDGE_ZONE_PX` square: a straight swipe that doesn't complete the corner fires this edge.
+    edge: Option<SwipeZone>,
     /// Whether the gesture already fired; further motion is ignored until the finger lifts.
     latched: bool,
 }
@@ -125,10 +151,14 @@ impl EdgeSwipeTracker {
             "touch_edge_swipe: tracking zone {zone:?} from ({:.0},{:.0})",
             pos.x, pos.y
         );
+        let edge = SwipeZone::classify_with_corner(pos, output_geom, EDGE_ZONE_PX).filter(|z| {
+            matches!(z, SwipeZone::Bottom | SwipeZone::Top | SwipeZone::Left | SwipeZone::Right)
+        });
         self.tracked = Some(Tracked {
             slot,
             start: pos,
             zone,
+            edge,
             latched: false,
         });
         Some(zone)
@@ -144,10 +174,13 @@ impl EdgeSwipeTracker {
         let dx = pos.x - tracked.start.x;
         let dy = pos.y - tracked.start.y;
 
-        if tracked.zone.triggered(dx, dy) {
+        let fired = Some(tracked.zone)
+            .filter(|z| z.triggered(dx, dy))
+            .or(tracked.edge.filter(|z| z.triggered(dx, dy)));
+        if let Some(zone) = fired {
             tracked.latched = true;
-            debug!("touch_edge_swipe: {:?} swipe triggered", tracked.zone);
-            return Some(tracked.zone);
+            debug!("touch_edge_swipe: {zone:?} swipe triggered");
+            return Some(zone);
         }
 
         None
@@ -439,6 +472,27 @@ mod tests {
         assert_eq!(
             tracker.touch_down(slot(1), pt(500.0, 1231.0), geom(0., 0., 1000., 1280.)),
             None
+        );
+    }
+
+    #[test]
+    fn swipe_beside_corner_resolves_by_angle() {
+        // Starts in the bottom strip 100px from the left edge, outside the EDGE_ZONE_PX
+        // square: a diagonal swipe fires the corner.
+        let g = geom(0., 0., 1000., 1280.);
+        let mut tracker = EdgeSwipeTracker::default();
+        tracker.touch_down(slot(0), pt(100.0, 1270.0), g);
+        assert_eq!(
+            tracker.touch_motion(slot(0), pt(125.0, 1240.0)),
+            Some(SwipeZone::BottomLeft)
+        );
+
+        // A straight swipe from the same spot still fires the edge.
+        let mut tracker = EdgeSwipeTracker::default();
+        tracker.touch_down(slot(0), pt(100.0, 1270.0), g);
+        assert_eq!(
+            tracker.touch_motion(slot(0), pt(110.0, 1225.0)),
+            Some(SwipeZone::Bottom)
         );
     }
 

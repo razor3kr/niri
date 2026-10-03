@@ -513,10 +513,10 @@ impl MergeWith<TouchscreenEdgeSwipePart> for TouchscreenEdgeSwipe {
 }
 
 /// Actions for single-finger diagonal swipes that start within the corner
-/// zone where two edge zones meet (a ~48 logical pixel square) and move
-/// inward on both axes. Mostly-straight swipes that start in a corner zone
-/// deliberately trigger nothing, so the adjacent edges stay usable up to the
-/// corner.
+/// zone (the edge strips within ~150 logical pixels of the corner) and move
+/// inward on both axes. Straight swipes from a corner zone still fire the
+/// edge strip they started in, except in the ~48 pixel square where both
+/// strips meet.
 ///
 /// ```kdl
 /// gestures {
