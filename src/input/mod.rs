@@ -34,8 +34,7 @@ use smithay::input::pointer::{
 use smithay::input::tablet::tool::GrabStartData as TabletToolGrabStartData;
 use smithay::input::tablet::{TabletDescriptor, TabletSeatHandler, TabletSeatTrait};
 use smithay::input::touch::{
-    DownEvent, GrabStartData as TouchGrabStartData, MotionEvent as TouchMotionEvent, TouchDownGrab,
-    UpEvent,
+    DownEvent, GrabStartData as TouchGrabStartData, MotionEvent as TouchMotionEvent, UpEvent,
 };
 use smithay::input::{tablet, SeatHandler};
 use smithay::output::Output;
@@ -61,6 +60,7 @@ use crate::dbus::freedesktop_a11y::KbMonBlock;
 #[cfg(feature = "dbus")]
 use crate::dbus::gnome_shell::GlobalShortcutsPortalBinds;
 use crate::input::click_grab::ClickGrab;
+use crate::input::touch_down_grab::TouchDownGrab;
 use crate::layout::scrolling::ScrollDirection;
 use crate::layout::{ActivateWindow, LayoutElement as _};
 use crate::niri::{CastTarget, Niri, PointerVisibility, State};
@@ -81,6 +81,7 @@ pub mod scroll_swipe_gesture;
 pub mod scroll_tracker;
 pub mod spatial_movement_grab;
 pub mod swipe_tracker;
+pub mod touch_down_grab;
 pub mod touch_edge_swipe;
 pub mod touch_overview_grab;
 pub mod touch_swipe_grab;
@@ -5081,9 +5082,9 @@ impl State {
         // drag-selecting under a hold-swipe.
         let gestures_enabled =
             !self.niri.config.borrow().gestures.touchscreen_swipe.off;
-        // Smithay installs an implicit TouchDownGrab on every delivered
-        // touch-down (it keeps the touch focused on the grabbed surface until
-        // all points release), so `is_grabbed()` is true whenever the first
+        // Niri supplies the implicit touch grab itself (SeatHandler::touch_down_grab
+        // hands out our TouchDownGrab, which keeps the touch focused on the grabbed
+        // surface until all points release), so `is_grabbed()` is true whenever the first
         // fingers of a gesture landed on an app window — the common case.
         // That implicit grab does not own the stream the way our grabs do:
         // treat it as "no grab" here. Without this, the ownership latch

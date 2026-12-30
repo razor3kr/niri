@@ -22,6 +22,7 @@ use smithay::input::pointer::{
     self, CursorIcon, CursorImageStatus, Focus, PointerGrab, PointerHandle,
 };
 use smithay::input::tablet::TabletSeatHandler;
+use smithay::input::touch;
 use smithay::input::{keyboard, Seat, SeatHandler, SeatState};
 use smithay::output::Output;
 use smithay::reexports::rustix::fs::{fcntl_setfl, OFlags};
@@ -76,6 +77,7 @@ use smithay::wayland::xdg_activation::{
 
 pub use crate::handlers::xdg_shell::KdeDecorationsModeState;
 use crate::input::click_grab::ClickGrab;
+use crate::input::touch_down_grab::TouchDownGrab;
 use crate::input::has_bind_shadowing_xx_hotkey;
 use crate::layout::workspace::WorkspaceId;
 use crate::layout::{ActivateWindow, LayoutElement};
@@ -129,6 +131,13 @@ impl SeatHandler for State {
         start_data: pointer::GrabStartData<Self>,
     ) -> impl pointer::PointerGrab<Self> {
         ClickGrab::new(start_data)
+    }
+
+    fn touch_down_grab(
+        &mut self,
+        start_data: touch::GrabStartData<Self>,
+    ) -> impl touch::TouchGrab<Self> {
+        TouchDownGrab::new(start_data)
     }
 }
 
