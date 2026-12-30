@@ -2386,6 +2386,14 @@ impl State {
         for tool in self.niri.seat.tablet_seat().get_tools().into_values() {
             tool.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
         }
+
+        // The touchscreen gesture stack keeps no state across a lock (or any
+        // other pointing-grab teardown): a sequence interrupted mid-flight
+        // would otherwise leave the trackers armed and client delivery
+        // suspended for the rest of the session.
+        self.niri.touch_swipe_tracker.reset();
+        self.niri.touch_edge_swipe_tracker.reset();
+        self.niri.touch_input_suspended = false;
     }
 
     pub fn handle_pick_color(&mut self, tx: async_channel::Sender<Option<niri_ipc::PickedColor>>) {

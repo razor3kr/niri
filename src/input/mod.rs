@@ -5047,7 +5047,11 @@ impl State {
         self.sync_touch_debug_log();
 
         // Touch point visualization (pure observer; never consumes events).
-        if self.niri.config.borrow().gestures.show_touch_points != ShowTouchPoints::Off {
+        // Not while locked: nothing of the gesture stack should reach the
+        // lock screen.
+        if !self.niri.is_locked()
+            && self.niri.config.borrow().gestures.show_touch_points != ShowTouchPoints::Off
+        {
             let min_fingers =
                 usize::from(self.niri.config.borrow().gestures.touchscreen_swipe.fingers);
             self.niri.touch_points.down(slot, pos, min_fingers);
@@ -5059,9 +5063,14 @@ impl State {
 
         // Always feed touchscreen swipe gesture tracker — we need to track all
         // fingers even when smithay has an implicit touch grab on the surface.
-        self.niri
-            .touch_swipe_tracker
-            .touch_down(slot, pos, Duration::from_micros(evt.time().micros()));
+        // While the session is locked no gesture processing happens at all:
+        // the tracker stays idle, so recognition cannot arm against the lock
+        // screen.
+        if !self.niri.is_locked() {
+            self.niri
+                .touch_swipe_tracker
+                .touch_down(slot, pos, Duration::from_micros(evt.time().micros()));
+        }
 
         // Gesture ownership: once enough fingers for a touchscreen gesture are
         // down, the compositor owns the whole sequence until the last finger
@@ -5139,6 +5148,7 @@ impl State {
         if edge_swipe_bound
             && !self.niri.screenshot_ui.is_open()
             && !self.niri.window_mru_ui.is_open()
+            && !self.niri.is_locked()
         {
             if let Some((output, _)) = self.niri.output_under(pos) {
                 let geom = self
