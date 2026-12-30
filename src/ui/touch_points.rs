@@ -100,10 +100,9 @@ impl TouchPoints {
     }
 
     pub fn motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, min_fingers: usize) {
-        match self.dots.get_mut(&slot) {
-            Some(Dot::Active { pos: p, .. }) => *p = pos,
-            // Motion for a lifted or unknown slot: nothing to move.
-            _ => (),
+        // Motion for a lifted or unknown slot: nothing to move.
+        if let Some(Dot::Active { pos: p, .. }) = self.dots.get_mut(&slot) {
+            *p = pos;
         }
         self.update_qualification(min_fingers);
     }

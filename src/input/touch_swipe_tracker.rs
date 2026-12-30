@@ -266,13 +266,10 @@ impl TouchSwipeGestureTracker {
         pos: Point<f64, Logical>,
         timestamp: Duration,
     ) -> Option<GestureEvent> {
-        // Update stored position regardless of phase.
-        if let Some(stored) = self.slots.get_mut(&slot) {
-            *stored = pos;
-        } else {
-            // Motion for unknown slot — ignore.
-            return None;
-        }
+        // Update stored position regardless of phase. Motion for an unknown
+        // slot is ignored.
+        let stored = self.slots.get_mut(&slot)?;
+        *stored = pos;
 
         // Only log motion once a sequence is underway; single-finger app
         // scrolling in Idle would flood the stream.
